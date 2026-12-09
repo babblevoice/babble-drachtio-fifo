@@ -28,8 +28,9 @@ const srf = require( "../mock/srf.js" )
  * @param { number } opts.agentretry - mS
  * @param { number } [ opts.lookupms = 1 ] - how long the contact lookup takes
  * @param { Array< string > } [ opts.ringing = [] ] - agents whose phones ring until hung up, where the others reject at once
+ * @param { number } [ opts.agentlag = 10 ] - the agents' lag, mS
  */
-function makequeue( { agents, contacts, agentretry, lookupms = 1, ringing = [] } ) {
+function makequeue( { agents, contacts, agentretry, lookupms = 1, ringing = [], agentlag = 10 } ) {
   const globaloptions = {
     "registrar": registrar.create(),
     "srf": srf.create(),
@@ -40,7 +41,7 @@ function makequeue( { agents, contacts, agentretry, lookupms = 1, ringing = [] }
   }
 
   const mainfifo = fifo.create( globaloptions )
-  mainfifo.agents( { "domain": "dummy.com", "name": "fifoname", agents } )
+  mainfifo.agents( { "domain": "dummy.com", "name": "fifoname", agents, agentlag } )
   for( const uri of Object.keys( contacts ) ) {
     globaloptions.registrar.addmockcontactinfo( uri, { "contacts": contacts[ uri ] } )
   }
@@ -252,6 +253,34 @@ describe( "interface enterprise agent rejecting calls", function() {
 
     expect( reason ).to.equal( "timeout" )
     expect( stats.rings ).to.have.lengthOf( 1 )
+    expect( stats.maxringing ).to.equal( 1 )
+  } )
+  it( "offers the caller to the next free agent at once when one rejects, whatever its agent lag", async function() {
+    this.timeout( 5000 )
+    this.slow( 2000 )
+
+    /* as a live queue with an agent delay of 30 s */
+    const { mainfifo, stats, mockinboundcall, hangupall } = makequeue( {
+      "agents": [ "1000@dummy.com", "1001@dummy.com" ],
+      "contacts": { "1000@dummy.com": [ "sip:1@d.c" ], "1001@dummy.com": [ "sip:1@e.c" ] },
+      "agentretry": 200,
+      "agentlag": 30000,
+      "ringing": [ "1001@dummy.com" ]
+    } )
+
+    const reason = await mainfifo.queue( {
+      "call": new mockinboundcall(),
+      "name": "fifoname",
+      "domain": "dummy.com",
+      "mode": "enterprise",
+      "timeout": 1
+    } )
+    hangupall()
+
+    expect( reason ).to.equal( "timeout" )
+    expect( stats.rings.map( ( r ) => r.uri ) ).to.deep.equal( [ "1000@dummy.com", "1001@dummy.com" ] )
+    /* waiting out 1000's 30 s lag first kept the caller from 1001 */
+    expect( stats.rings[ 1 ].at - stats.rings[ 0 ].at ).to.be.below( 500 )
     expect( stats.maxringing ).to.equal( 1 )
   } )
 } )
